@@ -846,6 +846,33 @@ void enter_user_mode(uint32_t entry __attribute__((unused)),
     );
 }
 
+// Shared by user_entry/user_entry2 below: print a fixed character 5
+// times via SYS_PUTCHAR, then SYS_EXIT -- the two were byte-for-byte
+// identical except which character to print, the same shape of risk
+// this project has already fixed twice before (launch_user_program's
+// C-level stack setup, duplicated between user_launcher_entry/2 before
+// that function existed; SAVE_ALL_GPRS/RESTORE_ALL_GPRS's register list,
+// duplicated between kernel_entry/kernel_entry_from_user before Step 24)
+// but never applied to these raw-asm bodies themselves. `#character`
+// stringizes the bare identifier passed in (`U`, not `'U'`) so the
+// surrounding single quotes can stay literal text in the asm template;
+// adjacent string literals concatenate at compile time, same trick
+// SAVE_ALL_GPRS/RESTORE_ALL_GPRS already rely on to expand inline into
+// each caller's own asm exactly as if written out by hand. user_entry3
+// below keeps its own separate body rather than using this macro too --
+// it genuinely differs (SYS_YIELD after every character), not just a
+// different character.
+#define USER_PUTCHAR_LOOP_THEN_EXIT(character) \
+    "li a3, %[sys_putchar]\n" \
+    "li a0, '" #character "'\n" \
+    "li t0, 5\n" \
+    "1:\n" \
+    "ecall\n" \
+    "addi t0, t0, -1\n" \
+    "bnez t0, 1b\n" \
+    "li a3, %[sys_exit]\n" \
+    "ecall\n"
+
 // The actual U-mode program: syscalls (not sbi_call() -- U-mode's ecall
 // traps to *this* kernel, not to OpenSBI, so it has to use our own
 // SYS_PUTCHAR/SYS_EXIT convention) to print "U" a fixed 5 times, then
@@ -855,15 +882,7 @@ void enter_user_mode(uint32_t entry __attribute__((unused)),
 __attribute__((naked)) __attribute__((section(".text.user")))
 void user_entry(void) {
     __asm__ __volatile__(
-        "li a3, %[sys_putchar]\n"
-        "li a0, 'U'\n"
-        "li t0, 5\n"
-        "1:\n"
-        "ecall\n"
-        "addi t0, t0, -1\n"
-        "bnez t0, 1b\n"
-        "li a3, %[sys_exit]\n"
-        "ecall\n"
+        USER_PUTCHAR_LOOP_THEN_EXIT(U)
         :
         : [sys_putchar] "i"(SYS_PUTCHAR), [sys_exit] "i"(SYS_EXIT)
     );
@@ -937,19 +956,13 @@ void user_launcher_entry(void) {
 __attribute__((naked)) __attribute__((section(".text.user")))
 void user_entry2(void) {
     __asm__ __volatile__(
-        "li a3, %[sys_putchar]\n"
-        "li a0, 'V'\n"
-        "li t0, 5\n"
-        "1:\n"
-        "ecall\n"
-        "addi t0, t0, -1\n"
-        "bnez t0, 1b\n"
-        "li a3, %[sys_exit]\n"
-        "ecall\n"
+        USER_PUTCHAR_LOOP_THEN_EXIT(V)
         :
         : [sys_putchar] "i"(SYS_PUTCHAR), [sys_exit] "i"(SYS_EXIT)
     );
 }
+
+#undef USER_PUTCHAR_LOOP_THEN_EXIT
 
 // Same shape as user_launcher_entry, via the same launch_user_program --
 // a second, separately-allocated stack and thread slot, not a shared
