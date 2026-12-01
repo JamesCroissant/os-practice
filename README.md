@@ -180,6 +180,16 @@ understandable — you can write and run them yourself in an afternoon.
   `kernel_entry`/`kernel_entry_from_user`'s register save/restore
   sequence. Each call site still prints its own message first; only
   the halt loop after it is now shared.
+- **A shared `USER_PUTCHAR_LOOP_THEN_EXIT` macro for `user_entry`/
+  `user_entry2`**: the two raw-asm U-mode programs were byte-for-byte
+  identical except which character they printed -- the same shape of
+  risk already fixed twice before at other layers (`launch_user_program`
+  for the C-level stack setup `user_launcher_entry`/`user_launcher_entry2`
+  used to duplicate, `SAVE_ALL_GPRS`/`RESTORE_ALL_GPRS` for
+  `kernel_entry`/`kernel_entry_from_user`'s register list) but never
+  applied to these two bodies themselves. `user_entry3` keeps its own
+  separate body, since it genuinely differs (`SYS_YIELD` after every
+  character), not just a different character.
 - **CI**: builds and boots the kernel under QEMU on every push and pull
   request (`.github/workflows/build-and-run.yml`), checking exactly
   what this project's own daily review already checks by hand -- no

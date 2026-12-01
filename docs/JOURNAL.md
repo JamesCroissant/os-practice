@@ -1729,3 +1729,52 @@ warning. No QEMU re-capture needed for a comment-only change; the
 existing eight-thread invariants were already confirmed fresh this
 same session (`D`/`U`/`V` each one run of 5, `W` interleaved 5 times,
 `A`/`B`/`C`/`E` all present).
+
+## Step 45: `user_entry`/`user_entry2` duplicated the same raw-asm body twice
+
+Noticed on a fresh read of the two U-mode programs side by side:
+`user_entry` and `user_entry2` were byte-for-byte identical raw asm --
+load `SYS_PUTCHAR`'s extension ID, load the character to print, loop 5
+times doing the syscall and decrementing a counter, then `SYS_EXIT` --
+except for the one `li a0, '...'` line naming which character to
+print. Exactly the same shape of risk this project has already caught
+and fixed twice before, just never applied to these two bodies
+themselves: Step 24 factored `SAVE_ALL_GPRS`/`RESTORE_ALL_GPRS` out of
+`kernel_entry`/`kernel_entry_from_user` once a second register-save/
+restore sequence existed that had to stay identical to the first, and
+`launch_user_program` (added once `user_launcher_entry2` existed)
+did the same for the C-level stack-allocation-and-mapping logic
+`user_launcher_entry`/`user_launcher_entry2` used to duplicate.
+`user_entry`/`user_entry2`'s own raw-asm bodies were never given the
+same treatment, even though they're the most literally duplicated of
+the three (identical down to the instruction, not just "the same
+shape").
+
+Fix: factored the shared body into a `USER_PUTCHAR_LOOP_THEN_EXIT(character)`
+macro, following the exact same pattern `SAVE_ALL_GPRS`/
+`RESTORE_ALL_GPRS` already established -- defined right before its
+first use, `#undef`'d right after its last, and relying on adjacent
+string-literal concatenation to expand inline into each caller's own
+asm template. The one wrinkle: the character has to end up inside
+single quotes in the generated asm (`li a0, 'U'`), so the macro takes
+the bare character as its argument (`USER_PUTCHAR_LOOP_THEN_EXIT(U)`,
+not `'U'`) and uses `#character` to stringize it, with the quotes
+written as literal text around that in the macro body -- stringizing
+an already-quoted argument would have produced doubled quotes instead.
+`user_entry3` keeps its own separate, unfactored body: it genuinely
+differs from the other two (a `SYS_YIELD` ecall after every character,
+not just a different character to print), so folding it into the same
+macro would have meant parameterizing away a real difference instead
+of just a duplicated one.
+
+**Verified**: this is a pure refactor -- same generated code, not just
+"behaves the same." Captured `objcopy --only-section={.text,.text.user,
+.rodata,.data} -O binary` + `md5sum` on all four sections before and
+after the change: all four hashes identical. `make clean && make` also
+stayed clean (only the expected pre-existing linker RWX warning, no new
+warning from the macro itself). Booted the result under QEMU anyway as
+a second check: no panic, `D`/`U`/`V` each exactly one clean contiguous
+run of 5, `W` exactly 5 times interleaved (not one bunched run), `A`/
+`B`/`C`/`E` all present and interleaving -- identical to every prior
+step's own capture, as expected for a change that produced literally
+the same machine code.
