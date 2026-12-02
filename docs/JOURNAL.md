@@ -1778,3 +1778,32 @@ run of 5, `W` exactly 5 times interleaved (not one bunched run), `A`/
 `B`/`C`/`E` all present and interleaving -- identical to every prior
 step's own capture, as expected for a change that produced literally
 the same machine code.
+
+## Step 46: `launch_user_program`'s comment cited the wrong step for `SYS_YIELD`
+
+Found cross-checking every `Step N` citation in `kernel.c`/`kernel.h`
+against what `docs/JOURNAL.md` actually documents at that number --
+the same class of staleness Steps 25/37/43/44 already caught, just a
+wrong number instead of a stale description. `launch_user_program`'s
+own comment named "the third [launcher thread] (Step 26's `SYS_YIELD`
+thread)" -- but Step 26 is the *second* U-mode thread
+(`user_launcher_entry2`/`user_entry2`, printing `'V'`); `SYS_YIELD` and
+the third thread (`user_launcher_entry3`/`user_entry3`, printing `'W'`)
+were added two steps later, in Step 28, after Step 27 had already
+factored `launch_user_program` itself out in between. Step 29's own
+title ("three stale `user_entry`-singular comments, after Steps 26/28
+added siblings") independently confirms which two steps actually added
+the second and third threads -- 26 and 28, not 26 twice.
+
+Every other `Step N` citation in both files checked out against the
+journal's own numbering; this was the one that had drifted.
+
+Fix: changed "Step 26's `SYS_YIELD` thread" to "Step 28's `SYS_YIELD`
+thread" -- one word, no behavior change.
+
+**Verified**: `git diff` shows only that one line touched. Rebuilt
+anyway as a sanity check (`make clean && make`) -- clean, only the
+expected pre-existing linker RWX warning. No QEMU re-capture needed for
+a comment-only change; the existing eight-thread invariants were
+already confirmed fresh this same session (`D`/`U`/`V` each one run of
+5, `W` interleaved 5 times, `A`/`B`/`C`/`E` all present).

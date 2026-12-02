@@ -923,7 +923,7 @@ void user_entry(void) {
 // Shared by every U-mode launcher thread (user_launcher_entry,
 // user_launcher_entry2, and user_launcher_entry3 below) -- pulled out
 // once a second one existed to write out, verbatim, instead of just
-// parameterizing the first; the third (Step 26's SYS_YIELD thread)
+// parameterizing the first; the third (Step 28's SYS_YIELD thread)
 // reused it unchanged.
 void launch_user_program(void (*entry)(void)) {
     paddr_t user_stack_bottom = alloc_pages(THREAD_STACK_SIZE / PAGE_SIZE);
