@@ -1807,3 +1807,36 @@ expected pre-existing linker RWX warning. No QEMU re-capture needed for
 a comment-only change; the existing eight-thread invariants were
 already confirmed fresh this same session (`D`/`U`/`V` each one run of
 5, `W` interleaved 5 times, `A`/`B`/`C`/`E` all present).
+
+## Step 47: `kernel_page_table`'s comment still named `user_launcher_entry()` as `map_page()`'s other caller
+
+Found reading `kernel_page_table`'s own declaration comments (both the
+definition in `kernel.c` and the `extern` in `kernel.h`) right after
+checking every `Step N` citation for Step 46 -- same class of staleness
+as Steps 25/29/30/37/43/44/46, just never actually caught until now.
+Both said `kernel_page_table` is global "so `user_launcher_entry()` can
+also call `map_page()` against it" -- true the day Step 11 introduced
+user mode, when `user_launcher_entry()` itself held the inlined
+stack-allocation-and-`map_page()` logic. Step 27 moved that exact logic
+out into the new shared `launch_user_program()` function, which is the
+actual (and, since Steps 26/28, only) caller of `map_page()` besides
+`kernel_main` itself -- `user_launcher_entry()` has been a one-line
+`launch_user_program(user_entry);` ever since, calling `map_page()`
+nowhere in its own body. Confirmed directly: `grep -n "map_page("
+kernel.c` shows exactly three call sites -- the two inside
+`kernel_main`'s own identity-mapping loops, and one inside
+`launch_user_program()` -- none inside `user_launcher_entry`,
+`user_launcher_entry2`, or `user_launcher_entry3`.
+
+Fix: reworded both comments to name `launch_user_program()` instead,
+noting in `kernel.c`'s copy (which already carried the `Step 11`
+citation) that Step 27 folded the call out of `user_launcher_entry`'s
+own body, and that the function is now shared by all three launcher
+threads, not just the first.
+
+**Verified**: `git diff` shows only comment lines touched in both
+files. Rebuilt anyway (`make clean && make`) -- clean, only the
+expected pre-existing linker RWX warning. No QEMU re-capture needed for
+a comment-only change; the existing eight-thread invariants were
+already confirmed fresh this same session (`D`/`U`/`V` each one run of
+5, `W` interleaved 5 times, `A`/`B`/`C`/`E` all present).

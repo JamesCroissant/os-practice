@@ -82,8 +82,9 @@ void arm_timer(void);
 void map_page(uint32_t *table1, uint32_t vaddr, paddr_t paddr, uint32_t flags);
 
 // There's only one page table so far (no per-process address spaces
-// yet) -- built once in kernel_main, global so user_launcher_entry() can
-// also call map_page() against it.
+// yet) -- built once in kernel_main, global so launch_user_program()
+// (shared by all three U-mode launcher threads) can also call
+// map_page() against it.
 extern uint32_t *kernel_page_table;
 
 #define SATP_SV32 (1u << 31)

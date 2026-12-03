@@ -232,9 +232,11 @@ void map_page(uint32_t *table1, uint32_t vaddr, paddr_t paddr, uint32_t flags) {
 }
 
 // There's only one page table so far (no per-process address spaces
-// yet), built once in kernel_main -- global so user_launcher_entry()
-// (Step 11) can also call map_page() against it, to add PAGE_U to the
-// specific pages the U-mode program actually needs.
+// yet), built once in kernel_main -- global so launch_user_program()
+// (Step 11; folded out of user_launcher_entry's own body by Step 27,
+// shared by all three U-mode launcher threads since) can also call
+// map_page() against it, to add PAGE_U to the specific pages each
+// U-mode program actually needs.
 uint32_t *kernel_page_table;
 
 // Turns on Sv32 translation: satp holds the mode bit plus the root
