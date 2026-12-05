@@ -1840,3 +1840,50 @@ expected pre-existing linker RWX warning. No QEMU re-capture needed for
 a comment-only change; the existing eight-thread invariants were
 already confirmed fresh this same session (`D`/`U`/`V` each one run of
 5, `W` interleaved 5 times, `A`/`B`/`C`/`E` all present).
+
+## Step 48: `launch_user_program`'s comment cited Step 31 for a bug Step 32 actually fixed
+
+Found doing the same exhaustive `Step N` citation cross-check Steps 46
+and 47 already did once each -- re-run from scratch rather than
+trusted as "already exhausted," since it had already turned up two
+real mistakes before. `launch_user_program`'s own big comment block
+(explaining why `trap_vector` has to be written immediately before
+`enter_user_mode`, under disabled interrupts) ends with "a real stack
+corruption, same shape as Step 31's finding, just one call deeper."
+But the exact mechanism that sentence describes -- `trap_vector`
+written too early, a later `yield()` dispatch reading it stale, a
+*second* timer interrupt then trapping through `kernel_entry_from_user`
+and stomping a kernel stack this thread is still using lower down -- is
+word-for-word Step 32's own subject (`launch_user_program` set
+`trap_vector` one call too early), not Step 31's (a race inside
+`yield()` itself, between writing `sscratch`/`stvec` and
+`switch_context()`, with nothing about `trap_vector` or
+`kernel_entry_from_user` in it at all). Confirmed directly: `grep -n
+"Step 32" kernel.c kernel.h README.md` returns nothing at all --
+Step 32's own fix is never actually cited by its correct number
+anywhere in the current comments, including in the very code its own
+fix produced (the `trap_vector` write now sitting right next to
+`enter_user_mode`'s call, exactly as Step 32's journal entry describes).
+A reader following "Step 31" to understand this paragraph would land on
+an unrelated bug in a different function.
+
+The "just one call deeper" phrasing wasn't invented for this comment --
+Step 32's own journal entry uses the identical "Same root cause as Step
+31 ... just one function deeper" framing to explain *itself* relative
+to Step 31's precedent. The code comment kept that relative-depth
+phrasing but dropped the part that actually names which step it is,
+leaving only the precedent's number where the reader most needed the
+fix's own.
+
+Fix: reworded to "fixed here as Step 32: the same root cause as Step
+31's yield() race (a value read by a later yield() dispatch, written
+too early relative to when it becomes true), just one function
+deeper" -- naming the step that actually produced this code first,
+and keeping the Step 31 lineage as an explained precedent rather than
+a bare, misleading citation.
+
+**Verified**: `git diff` shows only comment lines touched. Rebuilt
+(`make clean && make`) -- clean, only the expected pre-existing linker
+RWX warning. Ran a fresh QEMU capture anyway: no panic, `D`/`U`/`V`
+each one clean run of 5, `W` exactly 5 times interleaved, `A`/`B`/`C`/`E`
+all present -- unchanged, as expected for a comment-only change.

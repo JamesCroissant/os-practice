@@ -919,8 +919,10 @@ void user_entry(void) {
 // second interrupt would trap through kernel_entry_from_user, which
 // swaps sp for sscratch (== this thread's own stack_top) and starts
 // pushing a trap frame downward from the top of a stack this thread is
-// still genuinely using lower down -- a real stack corruption, same
-// shape as Step 31's finding, just one call deeper.
+// still genuinely using lower down -- a real stack corruption, fixed
+// here as Step 32: the same root cause as Step 31's yield() race (a
+// value read by a later yield() dispatch, written too early relative
+// to when it becomes true), just one function deeper.
 //
 // Shared by every U-mode launcher thread (user_launcher_entry,
 // user_launcher_entry2, and user_launcher_entry3 below) -- pulled out
