@@ -1887,3 +1887,54 @@ a bare, misleading citation.
 RWX warning. Ran a fresh QEMU capture anyway: no panic, `D`/`U`/`V`
 each one clean run of 5, `W` exactly 5 times interleaved, `A`/`B`/`C`/`E`
 all present -- unchanged, as expected for a comment-only change.
+
+## Step 49: `handle_trap`'s unknown-syscall panic read `f->a3` with the wrong `va_arg` type
+
+Found looking for the same shape of hazard a sibling project
+(focus-monitor) had just caught: a value from outside this kernel's
+own bounded control reaching an operation that silently assumes a
+narrower range. `handle_trap`'s `default:` case -- reached when a
+U-mode program's `ecall` carries a syscall number that isn't
+`SYS_PUTCHAR`/`SYS_YIELD`/`SYS_EXIT` -- printed it with `printf(...,
+"%d", f->a3)`. `f->a3` is `uint32_t` (this project's own `typedef
+unsigned int uint32_t`), but this project's own small `printf`'s `'d'`
+case reads its argument with `va_arg(ap, int)`, not `va_arg(ap,
+unsigned)`.
+
+C11 7.16.1.1p2 makes `va_arg` reading a different type than what was
+actually passed undefined behavior, with one named exception: a
+signed/unsigned corresponding pair (`int`/`unsigned int` is exactly
+that pair), *and only when the actual value is representable in both
+types*. `f->a3` is a syscall number read straight out of a U-mode
+register this kernel never validates or bounds before this code runs
+-- a U-mode program can put any 32-bit value there, including one
+`>= 0x80000000` that has no representation as a 32-bit `int` at all.
+For exactly those values, the exception's own condition fails, and
+reading `f->a3` back as `int` is undefined behavior on the read
+itself, before the message ever gets to print anything -- not merely
+"prints a negative-looking number," as a cast-based version of this
+same mistake might have been.
+
+None of today's own U-mode programs (`user_entry`/`2`/`3`) ever
+trigger this: all three only ever use the three defined syscall
+numbers, so this default case, and the specific `a3` values that
+would actually hit the UB clause's gap, are never reached by this
+project's own test code. That's exactly why it was never visibly
+broken -- the same class of latency Step 10's sepc/sstatus bug and
+Step 23's sscratch bug both had before something finally exercised
+the gap.
+
+Fix: changed `%d` to `%x`. `va_arg(ap, unsigned)` reads the exact type
+`f->a3` already is, so no 32-bit value it can ever hold leaves that
+match -- the same reasoning the very next `printf` down
+(`scause`/`sepc`, also raw unsigned register values) already applies
+with its own `%x` pair, just never extended back to this one.
+
+**Verified**: rebuilt (`make clean && make`) -- clean, only the
+expected pre-existing linker RWX warning. Ran a fresh QEMU capture: no
+panic, `D`/`U`/`V` each one clean run of 5, `W` exactly 5 times
+interleaved, `A`/`B`/`C`/`E` all present -- unchanged (none of the
+demo U-mode programs ever reach the changed code path, so this
+couldn't have been expected to show up in the capture either way;
+the fix is about a case this project's own three demo syscalls never
+trigger, not a regression risk to the ones they do).

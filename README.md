@@ -190,6 +190,17 @@ understandable — you can write and run them yourself in an afternoon.
   applied to these two bodies themselves. `user_entry3` keeps its own
   separate body, since it genuinely differs (`SYS_YIELD` after every
   character), not just a different character.
+- **`handle_trap`'s unknown-syscall panic reads `f->a3` with the right
+  `va_arg` type now**: it used to print the syscall number with `%d`,
+  which this project's own `printf` reads via `va_arg(ap, int)` -- but
+  `f->a3` is `uint32_t`, a value read straight from a U-mode register
+  this kernel never bounds, and C11 only excuses a signed/unsigned
+  `va_arg` type mismatch when the value is representable in both types.
+  A syscall number `>= 0x80000000` isn't, landing outside that
+  exception and into undefined behavior on the read itself. Switched to
+  `%x` (`va_arg(ap, unsigned)`, the type `f->a3` already is), matching
+  the next `printf` down, which already uses `%x` for the same reason
+  (`scause`/`sepc`, also raw unsigned register values).
 - **CI**: builds and boots the kernel under QEMU on every push and pull
   request (`.github/workflows/build-and-run.yml`), checking exactly
   what this project's own daily review already checks by hand -- no
