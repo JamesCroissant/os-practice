@@ -311,7 +311,26 @@ void handle_trap(struct trap_frame *f) {
                 thread_exit();
                 break;  // unreachable; thread_exit() never returns
             default:
-                printf("\nPANIC: unknown syscall %d\n", f->a3);
+                // %x, not %d: f->a3 is uint32_t (an unsigned type), and
+                // this project's own printf's '%d' case reads its
+                // argument via va_arg(ap, int) -- well-defined for an
+                // unsigned-typed argument only when the value is
+                // representable in both int and unsigned int (C11
+                // 7.16.1.1p2's own explicit exception for a
+                // signed/unsigned corresponding pair). f->a3 is a
+                // syscall number straight from a U-mode register this
+                // kernel never bounds or validates before this read --
+                // a U-mode program can set it to anything, including a
+                // value >= 0x80000000 that isn't representable as a
+                // 32-bit int at all, landing exactly outside that
+                // exception and into undefined behavior on the read
+                // itself, before this message ever gets to print
+                // anything. '%x' reads via va_arg(ap, unsigned), the
+                // actual type f->a3 already is, so no value it can ever
+                // hold leaves that match -- consistent with the
+                // scause/sepc panic below, which already uses %x for
+                // the same reason (both raw, unsigned register values).
+                printf("\nPANIC: unknown syscall %x\n", f->a3);
                 panic();
         }
         // ecall doesn't advance pc on its own -- skip over it ourselves,
