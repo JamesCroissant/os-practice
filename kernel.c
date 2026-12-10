@@ -96,6 +96,25 @@ void printf(const char *fmt, ...) {
                     putchar("0123456789abcdef"[(value >> (i * 4)) & 0xf]);
                 break;
             }
+            default:
+                // Every case above handles one specific character after
+                // '%'; anything else (a typo'd format string, or a
+                // conversion this printf just hasn't grown yet) used to
+                // fall through the whole switch doing nothing at all --
+                // not even consuming a vararg, just silently vanishing
+                // from the output with no sign anything was wrong. No
+                // call site in this kernel has ever hit this (grep -on
+                // '%.' kernel.c confirms every printf call here only
+                // ever uses %s/%d/%x/%%), the same "latent, never yet
+                // triggered" shape as the va_arg type mismatch this
+                // file's unknown-syscall panic itself used to have.
+                // Printing the '%' and the character back out literally
+                // -- the same thing the '\0' case above already does for
+                // a bare trailing '%' -- makes a mistake like this show
+                // up in the output instead of disappearing from it.
+                putchar('%');
+                putchar(*fmt);
+                break;
         }
         fmt++;
     }
@@ -1102,6 +1121,11 @@ void kernel_main(void) {
     // parse as unary-minus applied to 2147483648 -- itself already too
     // big for a 32-bit int. Exercises the INT_MIN fix above directly.
     printf("INT_MIN = %d\n", -2147483647 - 1);
+    // Exercises the unknown-specifier fix above directly: '%q' isn't one
+    // of printf's own cases, so this should print the literal text
+    // "%q is not a real specifier" rather than silently dropping "%q"
+    // and printing only " is not a real specifier".
+    printf("%q is not a real specifier\n");
 
     // thread_a/b/c: three threads, not two -- proving the scheduler
     // actually decides who runs next instead of two threads just
