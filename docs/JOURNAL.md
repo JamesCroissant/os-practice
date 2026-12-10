@@ -1938,3 +1938,55 @@ demo U-mode programs ever reach the changed code path, so this
 couldn't have been expected to show up in the capture either way;
 the fix is about a case this project's own three demo syscalls never
 trigger, not a regression risk to the ones they do).
+
+## Step 50: `printf`'s unrecognized format specifiers silently vanished
+
+Found looking for a genuinely different angle than Step 49's own
+sweep (which had already re-checked every `Step N` citation, re-ruled
+out any other `%d`-on-`uint32_t` call site, and re-derived the `%d`
+magnitude/divisor logic and Sv32 index math) -- this time at `printf`
+itself, the one function nearly everything else in this kernel goes
+through to report anything at all.
+
+`printf`'s `switch (*fmt)` (after a `%`) has a case for `'\0'`, `'%'`,
+`'s'`, `'d'`, and `'x'` -- every specifier this project's own call
+sites actually use (confirmed directly: `grep -on '%.' kernel.c`
+turns up nothing else) -- but no `default:` case. An unrecognized
+specifier character (a typo like `%q`, or any conversion this `printf`
+just hasn't grown yet) matched none of the five cases, so the switch
+did *nothing at all*: not even `putchar`-ing the character back out,
+let alone consuming a vararg. Control fell straight through to the
+shared `fmt++` below, meaning both the `%` and the unrecognized
+character after it simply disappeared from the output with no trace
+either happened.
+
+That's a real correctness gap, not a cosmetic one -- it means a typo
+in a format string doesn't just print the wrong thing, it prints
+*less* than the rest of the string, silently, with nothing to flag
+that anything was dropped. It just never had a chance to show up: every
+format string this kernel ever actually calls `printf` with sticks to
+`%s`/`%d`/`%x`/`%%`.
+
+Fix: added a `default:` case that `putchar`s the `%` and the
+unrecognized character back out literally -- the same thing the
+`'\0'` case already does for a bare trailing `%`. A mistake like this
+now shows up in the output instead of disappearing from it.
+
+Added a direct exercise of this in `kernel_main`, right next to the
+existing `INT_MIN`/`%d` self-test: `printf("%q is not a real
+specifier\n")`. `%q` isn't one of `printf`'s own cases, so a correct
+`printf` prints the literal text `%q is not a real specifier`, not
+(as it did before this fix) ` is not a real specifier` with the `%q`
+silently missing.
+
+**Verified**: rebuilt (`make clean && make`) -- clean, only the
+expected pre-existing linker RWX warning. Fresh QEMU capture shows
+`%q is not a real specifier` printed exactly as expected, no panic,
+and `D`/`U`/`V` each one clean run of 5, `W` exactly 5 times
+interleaved, `A`/`B`/`C`/`E` all present -- unchanged, since nothing
+about this fix touches any of the eight threads' own behavior.
+Confirmed load-bearing by temporarily reverting the `default:` case
+alone and rebuilding: the exact same QEMU capture then printed
+` is not a real specifier`, with the leading `%q` silently gone,
+matching precisely what this fix closes -- restored and reconfirmed
+the full capture clean again.

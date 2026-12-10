@@ -201,6 +201,15 @@ understandable — you can write and run them yourself in an afternoon.
   `%x` (`va_arg(ap, unsigned)`, the type `f->a3` already is), matching
   the next `printf` down, which already uses `%x` for the same reason
   (`scause`/`sepc`, also raw unsigned register values).
+- **`printf` no longer drops unrecognized format specifiers**: a
+  conversion character its own `switch` doesn't handle (a typo like
+  `%q`, say) used to match none of its cases and silently vanish --
+  along with the `%` in front of it -- instead of printing anything,
+  with no sign anything was wrong. No call site in this kernel has
+  ever hit this (every one sticks to `%s`/`%d`/`%x`/`%%`), but a new
+  `default:` case now prints the `%` and the character back out
+  literally, the same thing the bare-trailing-`%` case already did,
+  so a mistake like this shows up instead of disappearing.
 - **CI**: builds and boots the kernel under QEMU on every push and pull
   request (`.github/workflows/build-and-run.yml`), checking exactly
   what this project's own daily review already checks by hand -- no
