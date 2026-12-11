@@ -210,6 +210,18 @@ understandable — you can write and run them yourself in an afternoon.
   `default:` case now prints the `%` and the character back out
   literally, the same thing the bare-trailing-`%` case already did,
   so a mistake like this shows up instead of disappearing.
+- **Thread kernel stacks have overflow detection**: every thread's
+  8KB kernel stack (`THREAD_STACK_SIZE`) had no check that a trap
+  frame plus whatever that thread's own call chain pushed ever stayed
+  inside it -- an overflow would silently corrupt whatever
+  `alloc_pages()` handed out next instead of reporting anything wrong.
+  `thread_init()` now writes a sentinel value to the very bottom of
+  each new stack, and `yield()` checks it against `current_thread` on
+  essentially every dispatch; a mismatch panics with `"stack overflow
+  detected"` rather than letting the corruption spread silently. Not a
+  substitute for a real guard page (which would catch the clobber at
+  the exact instant it happens, not shortly after), but a real,
+  working step toward it that fits this project's current scope.
 - **CI**: builds and boots the kernel under QEMU on every push and pull
   request (`.github/workflows/build-and-run.yml`), checking exactly
   what this project's own daily review already checks by hand -- no

@@ -1990,3 +1990,67 @@ alone and rebuilding: the exact same QEMU capture then printed
 ` is not a real specifier`, with the leading `%q` silently gone,
 matching precisely what this fix closes -- restored and reconfirmed
 the full capture clean again.
+
+## Step 51: no thread's kernel stack had any overflow detection
+
+Found looking at a genuinely different angle than Steps 48-50's own
+sweeps (stale `Step N` citations, the `%d`/`va_arg` lead, `printf`'s
+missing `default:` case) -- this time at `THREAD_STACK_SIZE` itself
+and what, if anything, happens when a thread actually exceeds it.
+
+Every thread's kernel stack is a fixed 8KB (`THREAD_STACK_SIZE`)
+buffer from `alloc_pages()`, and `kernel_entry`/`kernel_entry_from_user`
+push a 32-GPR-plus-CSR trap frame onto it on every single trap, on top
+of whatever that thread's own C call chain had already pushed. Nothing
+anywhere checked that the combination ever stayed inside the 8KB this
+kernel actually allocated for it. A thread that pushed deep enough --
+not reachable by any of today's eight demo threads, all of which stay
+shallow, but entirely plausible for a thread with a deeper call chain
+or larger locals, once one exists -- would silently write past its own
+stack and into whatever `alloc_pages()` handed out next (today, always
+some *other* thread's stack, since nothing is ever freed -- see
+`alloc_pages`'s own comment), corrupting that thread's state instead
+of reporting anything wrong with this one.
+
+A real guard page (an unmapped page below each stack, caught by a
+store/load page-fault trap) would catch the clobber at the exact
+instruction that causes it, but that's real scope on its own -- a new
+`scause` case, and deciding what a page fault even means for a kernel
+that has no other use for one yet -- not this step's. A stack canary is
+the smaller, well-understood middle ground every "how OSes actually do
+this" reference reaches for first: a known sentinel value written once
+at the very bottom of the stack, checked periodically, that nothing
+short of an actual overflow should ever overwrite.
+
+Added `STACK_CANARY_VALUE` (`kernel.h`) and `check_stack_canary()`
+(`kernel.c`): `thread_init()` writes the sentinel to the lowest word of
+a thread's freshly-allocated stack, right next to where it already
+sets up that thread's initial `sp`/`stack_top`, and `yield()` checks it
+against `current_thread` on every dispatch (excluding `idle_thread`,
+which is never initialized through `thread_init()` and so has no real
+`stack_top` or canary to check -- the exact same exclusion `yield()`'s
+own `current_index` computation already needs for the same reason). A
+mismatch panics with `"stack overflow detected"` instead of letting the
+corruption spread silently into whichever thread the allocator handed
+out memory to next. Because `yield()` runs on essentially every
+dispatch -- a preempted thread via the timer-interrupt path, a
+cooperating one via its own `SYS_YIELD`, the scheduler's own direct
+calls -- an overflow is typically caught within one timer tick of
+happening, not an unbounded time later; this doesn't catch the clobber
+at the instant it happens the way a guard page would, but it's a
+real, working, well-scoped step toward that, not a cosmetic check.
+
+**Verified**: rebuilt (`make clean && make`) -- clean, only the
+expected pre-existing linker RWX warning. Fresh QEMU capture: no
+panic, `D`/`U`/`V` each one clean run of 5, `W` exactly 5 times
+interleaved, `A`/`B`/`C`/`E` all present -- unchanged, since none of
+today's eight threads ever come close to 8KB of stack depth.
+Confirmed the check is actually wired up and reachable: temporarily
+had `kernel_main` deliberately zero out `thread_d`'s own canary word
+right after creating it, rebuilt, and reran -- the capture printed
+`thread_d`'s own `DDDDD` (proving the corrupted thread still ran
+normally right up until its own next `yield()`/`thread_exit()` call),
+immediately followed by `PANIC: stack overflow detected` instead of
+continuing into `A`/`B`/`C`/`E`/`U`/`V`/`W`'s usual output -- then
+reverted that temporary corruption, rebuilt, and reconfirmed the
+capture clean and unchanged again.
