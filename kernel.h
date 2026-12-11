@@ -115,6 +115,16 @@ void kernel_entry_from_user(void);
 
 #define THREAD_STACK_SIZE 8192
 
+// Written to the lowest word of every thread's kernel stack by
+// thread_init(), and checked by check_stack_canary() -- a value a
+// legitimate stack push (SAVE_ALL_GPRS, a deep call chain) should never
+// actually write there, so finding anything else means something has
+// grown this stack past its own THREAD_STACK_SIZE allocation and
+// clobbered the one word furthest from stack_top. Not a real address or
+// a plausible register value either, in case it ever shows up in a
+// panic message while tracking down what wrote it.
+#define STACK_CANARY_VALUE 0xdeadc0de
+
 enum thread_state {
     THREAD_UNUSED,
     THREAD_RUNNABLE,
@@ -136,6 +146,7 @@ struct thread {
 void switch_context(uint32_t *prev_sp, uint32_t *next_sp);
 void thread_trampoline(void);
 void thread_init(struct thread *th, void (*entry)(void));
+void check_stack_canary(struct thread *th);
 
 #define MAX_THREADS 8
 

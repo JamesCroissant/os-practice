@@ -662,6 +662,13 @@ void thread_init(struct thread *th, void (*entry)(void)) {
     sp[1] = (uint32_t)entry;              // s0 -- read by the trampoline above
     th->sp = (uint32_t)sp;
     th->stack_top = stack_top;
+    // check_stack_canary() below reads this back from stack_top -
+    // THREAD_STACK_SIZE, the lowest word of the buffer alloc_pages() just
+    // handed back -- written once, here, right after that allocation,
+    // not on every dispatch: nothing after this point ever has a reason
+    // to write to this exact word again except a stack that's grown too
+    // large.
+    *(uint32_t *)stack_bottom = STACK_CANARY_VALUE;
     // Every thread starts out running in S-mode, with no stack switch on
     // its own traps (today's plain kernel_entry) -- the three U-mode
     // launcher threads (user_launcher_entry/2/3, via their shared
@@ -669,6 +676,29 @@ void thread_init(struct thread *th, void (*entry)(void)) {
     // right before each drops to U-mode for good (see that function's
     // own comment).
     th->trap_vector = (uint32_t)kernel_entry;
+}
+
+// This kernel's own trap-frame push (SAVE_ALL_GPRS) writes downward from
+// wherever a thread's `sp` happens to be when it traps, and nothing
+// checks that against the actual bottom of the THREAD_STACK_SIZE buffer
+// that stack lives in -- a deep enough call chain inside a trap handler,
+// or just a thread whose own code pushes more locals than
+// THREAD_STACK_SIZE leaves room for, would silently write past it into
+// whatever alloc_pages() handed out next (today, always some later
+// thread's own stack, since nothing is ever freed -- see alloc_pages's
+// own comment), corrupting that thread's state instead of this one's.
+// Checking the canary thread_init() wrote at the very bottom of the
+// stack can't catch the clobber at the exact moment it happens (that
+// would need a guard page and a page-fault handler, real scope for a
+// later step, not this one), but it does catch it soon after, the same
+// "this already went wrong, stop before it gets worse" tradeoff
+// alloc_pages's own out-of-memory panic already makes.
+void check_stack_canary(struct thread *th) {
+    uint32_t stack_bottom = th->stack_top - THREAD_STACK_SIZE;
+    if (*(uint32_t *)stack_bottom != STACK_CANARY_VALUE) {
+        printf("PANIC: stack overflow detected\n");
+        panic();
+    }
 }
 
 // A fixed-size pool instead of thread_a/thread_b as named globals: with a
@@ -735,6 +765,18 @@ void yield(void) {
     // for idle_thread explicitly rather than relying on whatever a
     // UB pointer subtraction happens to produce today.
     int current_index = (current_thread == &idle_thread) ? -1 : (int)(current_thread - threads);
+
+    // idle_thread is excluded the same way current_index already treats
+    // it above: it's never initialized through thread_init(), so it has
+    // no canary word (or even a real stack_top) to check in the first
+    // place. Every real thread passes through here on essentially every
+    // dispatch -- a preempted thread via the timer-interrupt path, a
+    // cooperating one via its own SYS_YIELD or the scheduler's internal
+    // calls -- so an overflow is typically caught within one timer tick
+    // of happening, not an unbounded time later.
+    if (current_index != -1) {
+        check_stack_canary(current_thread);
+    }
 
     // current_index is -1 (idle_thread) or in [0, MAX_THREADS-1]
     // (anywhere in the pool), and offset ranges over [1, MAX_THREADS] --
