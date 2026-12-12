@@ -2054,3 +2054,57 @@ immediately followed by `PANIC: stack overflow detected` instead of
 continuing into `A`/`B`/`C`/`E`/`U`/`V`/`W`'s usual output -- then
 reverted that temporary corruption, rebuilt, and reconfirmed the
 capture clean and unchanged again.
+
+## Step 52: `idle_thread`'s own boot stack was the one stack Step 51's canary couldn't reach
+
+Found looking at a genuinely different angle than the stale-citation
+sweeps of Steps 46-48 or the `printf` leads of Steps 49-50: this time at
+Step 51's own exclusion. `yield()`'s `check_stack_canary()` call is
+guarded by `if (current_index != -1)` specifically because `idle_thread`
+has no `struct thread`-tracked `stack_top` for it to read -- it's never
+initialized through `thread_init()`. That exclusion is correct as far as
+it goes, but it leaves exactly one stack with no overflow detection at
+all: the 128KB region `kernel.ld` reserves between `__bss_end` and
+`__free_ram` for `kernel_main`'s own execution (as `idle_thread`, before
+the first `yield()` at the end of `kernel_main` ever hands the CPU to a
+real thread).
+
+That stack is a different shape from a per-thread one -- fixed at
+link time instead of handed out by `alloc_pages()`, and 128KB instead of
+`THREAD_STACK_SIZE`'s 8KB -- but it's still a finite buffer, and
+`kernel_main`'s own setup work (the two mapping loops, eight
+`thread_create()` calls, several `printf()`s) is real C call depth
+running on top of it, same as any thread's entry function. Nothing ever
+checked that this stayed inside its own 128KB either, and the
+consequence of overflowing it is arguably worse than a per-thread
+overflow: the memory immediately below `__boot_stack_bottom` is `.bss`,
+not another thread's already-zeroed stack, so a clobber here would
+corrupt live kernel state instead of memory nothing has used yet.
+
+Added `__boot_stack_bottom` (`kernel.ld`, marking the low end of the
+128KB reservation the same way `__free_ram` already marks the low end
+of the range below it) and `check_boot_stack_canary()` (`kernel.h`/
+`kernel.c`) -- the same `STACK_CANARY_VALUE` sentinel Step 51 added,
+just written and checked differently since there's no `struct thread`
+to hang either operation off of. `boot()` writes the sentinel to
+`__boot_stack_bottom` directly in its own inline asm, the instant `sp`
+is set and before a single instruction of `kernel_main` runs (mirroring
+`thread_init()` writing the per-thread sentinel before its thread ever
+runs); `check_boot_stack_canary()` reads it back once, called from
+`kernel_main` itself right before the final `yield()` -- the one point
+that still matters, since nothing ever switches back to `idle_thread`
+once that `yield()` hands off for good.
+
+**Verified**: rebuilt (`make clean && make`) -- clean, only the expected
+pre-existing linker RWX warning. Fresh QEMU capture: no panic, `D`/`U`/`V`
+each one clean run of 5, `W` exactly 5 times interleaved, `A`/`B`/`C`/`E`
+all present -- unchanged, since `kernel_main`'s own setup work comes
+nowhere near 128KB of stack depth. Confirmed the check is actually wired
+up: temporarily added a line zeroing `__boot_stack_bottom` right before
+the `check_boot_stack_canary()` call, rebuilt, and reran -- the capture
+printed every one of `kernel_main`'s own startup messages (`paging
+enabled`, `Hello World!`, the `%d`/`%x`/`INT_MIN`/`%q` self-tests) and
+then `PANIC: stack overflow detected` immediately after, before a single
+thread ever ran (expected: this check sits before the first `yield()`
+ever dispatches one) -- reverted that temporary line, rebuilt, and
+reconfirmed the capture clean and unchanged again.

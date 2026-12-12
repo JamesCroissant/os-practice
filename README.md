@@ -222,6 +222,15 @@ understandable — you can write and run them yourself in an afternoon.
   substitute for a real guard page (which would catch the clobber at
   the exact instant it happens, not shortly after), but a real,
   working step toward it that fits this project's current scope.
+- **The boot stack has overflow detection too**: the check above can't
+  reach `idle_thread` (`kernel_main`'s own 128KB stack, reserved by
+  `kernel.ld` rather than handed out by `alloc_pages()`, used right up
+  until the first `yield()` hands off to a real thread), since it has
+  no `struct thread`-tracked `stack_top` to check. `boot()` now writes
+  the same sentinel value to `__boot_stack_bottom` before `kernel_main`
+  ever runs, and `kernel_main` checks it back right before that first
+  `yield()` -- the one remaining stack this kernel runs on now has the
+  same overflow detection every per-thread stack already does.
 - **CI**: builds and boots the kernel under QEMU on every push and pull
   request (`.github/workflows/build-and-run.yml`), checking exactly
   what this project's own daily review already checks by hand -- no
