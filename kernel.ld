@@ -46,6 +46,14 @@ SECTIONS {
        at, so getting __stack_top itself 16-aligned depends on aligning
        the *base* to 16, not 4. */
     . = ALIGN(16);
+    /* __boot_stack_bottom marks the lowest address of this reservation,
+       the same way __free_ram marks the start of the range below it --
+       boot() writes a canary word here, right before jumping to
+       kernel_main, so an overflow of this stack (kernel_main's own,
+       until the first yield() hands off to a real thread) can be
+       detected the same way check_stack_canary() already catches one on
+       a per-thread stack. */
+    __boot_stack_bottom = .;
     . += 128 * 1024; /* 128KB kernel stack */
     __stack_top = .;
 

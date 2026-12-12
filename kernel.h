@@ -27,8 +27,8 @@ typedef uint32_t paddr_t;
 // after it, the page-aligned range holding every small U-mode program's
 // own code (user_entry/user_entry2/user_entry3), and the range handed
 // out by alloc_pages().
-extern char __kernel_base[], __bss[], __bss_end[], __stack_top[], __free_ram[],
-    __free_ram_end[], __user_text_start[], __user_text_end[];
+extern char __kernel_base[], __bss[], __bss_end[], __boot_stack_bottom[], __stack_top[],
+    __free_ram[], __free_ram_end[], __user_text_start[], __user_text_end[];
 
 void *memset(void *buf, char c, size_t n);
 
@@ -147,6 +147,15 @@ void switch_context(uint32_t *prev_sp, uint32_t *next_sp);
 void thread_trampoline(void);
 void thread_init(struct thread *th, void (*entry)(void));
 void check_stack_canary(struct thread *th);
+
+// check_stack_canary() above can only ever check a thread tracked by
+// struct thread -- idle_thread (kernel_main's own stack, before the
+// first yield() ever hands off) is explicitly excluded from that (see
+// yield()'s own comment), since it was never initialized through
+// thread_init() and has no struct-thread-tracked stack_top. This is the
+// same check for that one remaining stack: boot() writes the sentinel
+// to __boot_stack_bottom, and this reads it back.
+void check_boot_stack_canary(void);
 
 #define MAX_THREADS 8
 

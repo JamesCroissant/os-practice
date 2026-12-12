@@ -701,6 +701,29 @@ void check_stack_canary(struct thread *th) {
     }
 }
 
+// The one stack check_stack_canary() above can never reach: idle_thread
+// (kernel_main's own execution, right up until the first yield() below
+// hands the CPU to a real thread for good) has no struct thread tracking
+// a stack_top for it to read -- the same reason yield()'s own
+// current_index computation treats idle_thread as a special case rather
+// than indexing into threads[]. Its stack is the fixed 128KB region
+// kernel.ld reserves (__boot_stack_bottom to __stack_top), not one of
+// the 8KB per-thread buffers alloc_pages() hands out, but it's still a
+// finite buffer kernel_main's own setup work (the mapping loops,
+// thread_create() calls, printf()s above) runs on top of, with no
+// overflow detection of its own until now. boot() writes the canary to
+// __boot_stack_bottom before kernel_main ever runs a single instruction
+// (mirroring thread_init() doing the same for every per-thread stack);
+// this reads it back once, called from kernel_main itself right before
+// the final yield() -- the one point that still matters, since nothing
+// ever switches back to idle_thread once that yield() hands off.
+void check_boot_stack_canary(void) {
+    if (*(uint32_t *)__boot_stack_bottom != STACK_CANARY_VALUE) {
+        printf("PANIC: stack overflow detected\n");
+        panic();
+    }
+}
+
 // A fixed-size pool instead of thread_a/thread_b as named globals: with a
 // hardcoded pair, each thread can only ever hand off to "the other one",
 // hardcoded by name. That stops working the moment there's a third
@@ -1202,6 +1225,13 @@ void kernel_main(void) {
     // switch straight into that thread and strand this function's own
     // remaining work (every further thread_create() call, and this
     // yield() itself) forever.
+    //
+    // Checked here, not any earlier: this is the last point kernel_main
+    // still cares about its own stack's integrity -- everything above
+    // (the mapping loops, the thread_create() calls, every printf()) is
+    // real stack-using work on it, and nothing below this line ever
+    // touches it again once the yield() below hands off for good.
+    check_boot_stack_canary();
     WRITE_CSR(sstatus, READ_CSR(sstatus) | (1 << 1));
     yield();
 
@@ -1214,13 +1244,26 @@ void kernel_main(void) {
 // this function is exactly the instructions below, nothing the compiler
 // might insert (like a prologue that touches the stack before we've set
 // sp to anything valid).
+//
+// The canary write right after is the same idea as thread_init()'s own
+// (see its comment, and check_boot_stack_canary()'s below): a sentinel
+// at the very bottom of this stack's fixed reservation, written before
+// a single instruction of kernel_main has run, so any growth past the
+// 128KB kernel.ld actually reserved for it -- unlikely for kernel_main's
+// own shallow setup work, but exactly the same "latent, not yet
+// reachable" gap Step 51 closed for every per-thread stack -- leaves
+// unmistakable evidence instead of silently corrupting whatever .bss
+// happens to sit just below __boot_stack_bottom.
 __attribute__((section(".text.boot")))
 __attribute__((naked))
 void boot(void) {
     __asm__ __volatile__(
         "mv sp, %[stack_top]\n"
+        "li t0, %[canary]\n"
+        "sw t0, 0(%[stack_bottom])\n"
         "j kernel_main\n"
         :
-        : [stack_top] "r" (__stack_top)
+        : [stack_top] "r" (__stack_top), [stack_bottom] "r" (__boot_stack_bottom),
+          [canary] "i" (STACK_CANARY_VALUE)
     );
 }
