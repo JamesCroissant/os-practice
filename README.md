@@ -231,6 +231,17 @@ understandable — you can write and run them yourself in an afternoon.
   ever runs, and `kernel_main` checks it back right before that first
   `yield()` -- the one remaining stack this kernel runs on now has the
   same overflow detection every per-thread stack already does.
+- **`yield()` can no longer get interrupts stuck disabled outside a
+  trap**: `yield()` disables `sstatus.SIE` for its own duration and
+  relies on whatever resumes afterward (`sret`, or a new thread's own
+  `thread_trampoline` dispatch) to re-enable it -- but its one early
+  return (nothing else runnable) never goes through either, so a
+  non-trap caller (`kernel_main`'s own final call, `thread_exit()`'s
+  loop) hitting that exact branch would leave interrupts off for good.
+  Not reachable by today's demo (`thread_a`/`thread_b`/`thread_c` never
+  exit, so something is always runnable there), but `yield()` now
+  re-enables interrupts on that path too, the same way every other path
+  out of it already does.
 - **CI**: builds and boots the kernel under QEMU on every push and pull
   request (`.github/workflows/build-and-run.yml`), checking exactly
   what this project's own daily review already checks by hand -- no

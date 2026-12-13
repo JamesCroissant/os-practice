@@ -2108,3 +2108,69 @@ then `PANIC: stack overflow detected` immediately after, before a single
 thread ever ran (expected: this check sits before the first `yield()`
 ever dispatches one) -- reverted that temporary line, rebuilt, and
 reconfirmed the capture clean and unchanged again.
+
+## Step 53: `yield()` could permanently disable interrupts outside a trap
+
+Found looking at a genuinely different angle than Steps 51-52's own
+stack canaries, or Steps 48-50's citation/`printf` sweeps -- this time
+at the interrupt-enable bookkeeping around `yield()` itself, and
+specifically the one return path out of it that doesn't go through
+`switch_context()`.
+
+`yield()` opens with `csrci sstatus, 2`, clearing `sstatus.SIE` for the
+rest of the function -- its own comment already explained why: a timer
+interrupt landing in the gap between updating `current_thread`/
+`sscratch`/`stvec` and `switch_context()` actually swapping stacks would
+re-enter `yield()` a second time and clobber the first call's own
+in-progress state. Every path that resumes past that point was believed
+covered: a dispatch through `switch_context()` either returns through
+`sret` (which restores `sstatus` from the resuming thread's own saved
+trap frame, unaffected by this function's live CSR write) or, for a
+brand-new thread, through `thread_trampoline`'s own `csrsi` right before
+its first instruction ever runs.
+
+But `yield()` has a *third* way out that isn't either of those: the
+`next == NULL || next == current_thread` branch, taken when nothing else
+is runnable, which returns straight back to `yield()`'s own caller
+without ever touching `switch_context()` at all. From a trap context
+(`handle_trap`'s own two call sites, the timer interrupt and
+`SYS_YIELD`), that's harmless -- `kernel_entry`/`kernel_entry_from_user`'s
+epilogue unconditionally restores `sstatus` from the trapped thread's own
+saved frame right before its own `sret`, overwriting whatever this
+function did to the live CSR either way. But `yield()` has two other
+callers that run as plain C, entirely outside any trap: `kernel_main`'s
+own direct call at the very end of `kernel_main`, and `thread_exit()`'s
+own `for (;;) yield();` loop (the latter not even mentioned by this
+function's old comment, which only ever named `kernel_main`). Neither
+has an `sret` or a trampoline downstream to undo the disable above if
+this exact branch is the one taken -- `sstatus.SIE` would stay cleared
+for good, silently killing all future preemption kernel-wide, not just
+for whichever thread happens to be on the CPU at the time.
+
+Not reachable by today's specific thread mix: `thread_a`/`thread_b`/
+`thread_c` never exit, so there's always something runnable whenever
+`kernel_main`'s call or `thread_exit()`'s loop reaches this branch --
+the same "latent, not yet triggered, but a real gap in the general
+mechanism" shape as Step 50's `printf` default case and Steps 51-52's
+own stack canaries, just found in the interrupt-enable bookkeeping
+instead.
+
+Added a matching `csrsi sstatus, 2` right before the early return, so
+this one path re-enables interrupts exactly the way every other path
+out of `yield()` already does, one way or another.
+
+**Verified**: rebuilt (`make clean && make`) -- clean, only the expected
+pre-existing linker RWX warning. Fresh QEMU capture against the real
+eight-thread demo: no panic, `D`/`U`/`V` each one clean run of 5, `W`
+exactly 5 times interleaved, `A`/`B`/`C`/`E` all present -- unchanged,
+since `thread_a`/`thread_b`/`thread_c` keep this branch unreachable
+either way. Confirmed the fix is real, not just plausible reasoning:
+temporarily reduced `kernel_main` to create only `thread_d` (so nothing
+else is runnable once it exits and calls `thread_exit()`) and added a
+throwaway `printf("DIAG sstatus=%x\n", READ_CSR(sstatus))` right after
+this branch. With the fix removed, the diagnostic printed
+`sstatus=80006000` repeatedly (bit 1 clear -- `SIE` stuck off) after
+`thread_d` exited; with the fix restored, it printed `sstatus=80006002`
+instead (bit 1 set). Reverted the temporary thread-count reduction and
+diagnostic afterward and reconfirmed the real demo's capture clean and
+unchanged, as above.
