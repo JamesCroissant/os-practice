@@ -767,15 +767,18 @@ void yield(void) {
     //
     // A no-op everywhere yield() is normally called (handle_trap's two
     // call sites are already inside a trap, where hardware clears
-    // sstatus.SIE on entry) -- the one caller this protects is
-    // kernel_main's own direct call at the end of kernel_main, the only
-    // place yield() ever runs outside of a trap, with interrupts already
-    // enabled by that point. Whichever path resumes from here re-enables
-    // interrupts correctly on its own: `sret` restores sstatus from the
-    // trap frame's own saved copy (taken before this ever ran, so
-    // unaffected by clearing the live CSR here), and thread_trampoline's
-    // own `csrsi` covers a thread's first-ever run, which never passes
-    // through `sret` at all.
+    // sstatus.SIE on entry) -- the callers this protects are kernel_main's
+    // own direct call at the end of kernel_main and thread_exit()'s own
+    // loop, the only two places yield() ever runs outside of a trap, both
+    // with interrupts already enabled by that point. A path that resumes
+    // via switch_context() below re-enables interrupts correctly on its
+    // own: `sret` restores sstatus from the trap frame's own saved copy
+    // (taken before this ever ran, so unaffected by clearing the live CSR
+    // here), and thread_trampoline's own `csrsi` covers a thread's
+    // first-ever run, which never passes through `sret` at all. The one
+    // path that does *not* go through switch_context() -- returning
+    // below because nothing else is runnable -- has its own matching
+    // `csrsi` right before that return, for exactly the same reason.
     __asm__ __volatile__("csrci sstatus, 2" ::: "memory");
 
     // current_thread - threads is only well-defined pointer arithmetic
@@ -822,6 +825,30 @@ void yield(void) {
     }
 
     if (next == NULL || next == current_thread) {
+        // Unlike every other way out of this function, this return
+        // never reaches switch_context() below, so nothing downstream
+        // (sret, thread_trampoline's csrsi) is left to undo the csrci
+        // this function opened with. From a trap context (handle_trap's
+        // two call sites), that's harmless either way -- kernel_entry/
+        // kernel_entry_from_user's own epilogue unconditionally restores
+        // sstatus from the trapped thread's own saved frame right before
+        // its own sret, overwriting whatever this line does. But this
+        // function's other two callers -- kernel_main's own final call,
+        // and thread_exit()'s loop -- run as plain C, outside any trap,
+        // with nothing else to undo the disable above if this exact
+        // branch is ever taken from there: sstatus.SIE would stay
+        // cleared for good, silently killing all future preemption
+        // kernel-wide, not just for the one thread currently on the CPU.
+        // Not reachable by today's specific thread mix (thread_a/b/c
+        // never exit, so something is always runnable whenever either
+        // of those two callers reaches this point), but a genuinely
+        // latent gap in yield() itself -- the same "not yet triggered,
+        // but real" shape as this kernel's printf default case and both
+        // stack canaries. Confirmed directly: a temporary build with
+        // only one finite thread (nothing left runnable once it exits)
+        // showed sstatus.SIE still cleared after this branch without
+        // this line, and set with it.
+        __asm__ __volatile__("csrsi sstatus, 2" ::: "memory");
         return;  // nothing else runnable; keep running (or stay idle)
     }
 
