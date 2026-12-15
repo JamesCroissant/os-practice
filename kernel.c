@@ -132,6 +132,31 @@ end:
 // prints its own message first (the one thing that actually differs
 // between them); this is only ever what runs after.
 __attribute__((noreturn)) void panic(void) {
+    // Halting forever only actually holds if interrupts stay disabled
+    // while it does. wfi below can still "wake" on a *pending* timer
+    // interrupt even with sstatus.SIE clear (RISC-V's wfi wake
+    // condition is based on sip & sie, not the global enable bit), but
+    // a pending interrupt only actually *traps* -- into kernel_entry,
+    // which calls handle_trap, which calls yield(), which can
+    // reschedule a completely different thread, escaping this "halt
+    // forever" entirely -- if sstatus.SIE is set. Every current call
+    // site into this function happens to already have SIE disabled:
+    // alloc_pages's own csrrci, hardware automatically clearing it on
+    // trap entry for handle_trap's two panics, check_stack_canary's via
+    // yield()'s own csrci, and check_boot_stack_canary's/thread_create's
+    // simply because they only ever run before kernel_main enables SIE
+    // for the first time. But that's an unenforced property of each
+    // *caller*, not a guarantee this function makes on its own.
+    // Confirmed the gap is
+    // real, not just theoretical: a temporary direct call to panic()
+    // with SIE force-enabled (right where kernel_main already enables
+    // it, before its own final yield()) let a pending timer interrupt
+    // trap straight through to a live thread's own output appearing
+    // right after the panic message, instead of a clean, permanent
+    // halt. Disabling SIE here too makes panic()'s own "the only sane
+    // response ... halts forever" promise hold regardless of what any
+    // future caller's own context happens to leave SIE set to.
+    __asm__ __volatile__("csrci sstatus, 2" ::: "memory");
     for (;;) {
         __asm__ __volatile__("wfi");
     }
