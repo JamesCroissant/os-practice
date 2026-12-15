@@ -242,6 +242,19 @@ understandable — you can write and run them yourself in an afternoon.
   exit, so something is always runnable there), but `yield()` now
   re-enables interrupts on that path too, the same way every other path
   out of it already does.
+- **`panic()` now guarantees its own halt instead of relying on every
+  caller**: a bare `for (;;) { wfi; }` isn't actually unconditional --
+  `wfi` can still wake on a *pending* timer interrupt with
+  `sstatus.SIE` clear, and if `SIE` happened to be *set* at the time,
+  that same interrupt would trap straight through `yield()` into a
+  live thread, silently "recovering" from a condition declared
+  unrecoverable. Every current call site happens to already have `SIE`
+  disabled, but only by caller convention, not anything `panic()`
+  itself enforced -- confirmed the gap was real with a temporary direct
+  call to `panic()` right after `kernel_main` enables `SIE`, which let
+  a live thread's output appear right after the panic message instead
+  of a clean halt. `panic()` now disables interrupts itself before its
+  `wfi` loop.
 - **CI**: builds and boots the kernel under QEMU on every push and pull
   request (`.github/workflows/build-and-run.yml`), checking exactly
   what this project's own daily review already checks by hand -- no

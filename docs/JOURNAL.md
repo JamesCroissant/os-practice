@@ -2174,3 +2174,65 @@ this branch. With the fix removed, the diagnostic printed
 instead (bit 1 set). Reverted the temporary thread-count reduction and
 diagnostic afterward and reconfirmed the real demo's capture clean and
 unchanged, as above.
+
+## Step 54: `panic()` itself never guaranteed its own "halts forever"
+
+Found on a genuinely different angle than Step 53's interrupt-enable
+bookkeeping in `yield()`, or the citation/`printf`/canary sweeps before
+it -- this time at `panic()` itself, the one function every unrecoverable
+condition in this kernel (out of memory, no free thread slots, an
+unknown syscall, a stack overflow, a trap this kernel doesn't know how
+to handle) ultimately calls.
+
+`panic()`'s own comment calls it "the only sane response to a condition
+this kernel has no way to recover from," and the implementation was a
+bare `for (;;) { wfi; }` -- no CSR writes of its own at all. That's not
+actually a permanent halt on its own: RISC-V's `wfi` can still "wake"
+(resume to the next instruction) on a *pending* timer interrupt even
+with `sstatus.SIE` clear, since `wfi`'s wake condition is `sip & sie`,
+not the global enable bit. Waking from `wfi` is harmless by itself --
+but if `sstatus.SIE` happens to be *set* at the time, that same pending
+interrupt doesn't just wake the `wfi`, it actually *traps*: straight
+into `kernel_entry`, which calls `handle_trap`, which calls `yield()`,
+which can reschedule a completely different, perfectly healthy thread
+-- silently "recovering" from a condition this kernel declared
+unrecoverable, with no indication anything was ever wrong beyond
+whatever `panic()`'s own caller already printed.
+
+Every one of this function's six current call sites happens to already
+have `sstatus.SIE` disabled by the time they reach it: `alloc_pages`'s
+own `csrrci` (Step 33), hardware automatically clearing `SIE` on trap
+entry for `handle_trap`'s own two panics, `check_stack_canary`'s by way
+of `yield()`'s own `csrci` (Step 51), and `check_boot_stack_canary`'s/
+`thread_create`'s simply because both only ever run before `kernel_main`
+enables `SIE` for the very first time (Step 35). But that coverage is a
+property of every *caller*'s own surrounding context, not anything
+`panic()` itself guarantees -- the same "real gap, held closed today only
+by caller convention" shape as Step 53's `yield()` fix, just one level
+further out: a future call site reached from ordinary, interrupts-
+enabled code (a new runtime check somewhere, say) would silently
+reintroduce exactly this escape, and `panic()`'s own implementation
+gives no hint that anything would need to be careful about that.
+
+Added a `csrci sstatus, 2` at the very top of `panic()`, before the
+`wfi` loop, so its own "halts forever" promise holds unconditionally,
+regardless of what any caller's own context happens to leave `SIE` set
+to.
+
+**Verified**: rebuilt (`make clean && make`) -- clean, only the expected
+pre-existing linker RWX warning. Fresh QEMU capture against the real
+eight-thread demo: no panic, `D`/`U`/`V` each one clean run of 5, `W`
+exactly 5 times interleaved, `A`/`B`/`C`/`E` all present -- unchanged,
+since none of today's six call sites are reachable by this demo at all.
+Confirmed the gap was real, not just plausible reasoning: temporarily
+inserted a direct call to `panic()` in `kernel_main`, right after it
+enables `sstatus.SIE` for the first time (so `SIE` is genuinely set,
+unlike every real call site) and before its own final `yield()`, with
+all eight threads already created and runnable. Without this fix, the
+capture showed thread output (`A`, then `C`, then `E`) appearing
+*after* the panic message -- the armed timer interrupt trapped straight
+through `yield()` into a live thread, exactly the escape described
+above. With the fix restored, the same test produced no further output
+at all for the rest of the run: a genuine, permanent halt. Reverted the
+temporary test call afterward and reconfirmed the real demo's capture
+clean and unchanged, as above.
